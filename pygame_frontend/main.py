@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+"""Hack2 pygame frontend.
+
+Layout (top to bottom):
+  Menu bar    — File menu with New Game / Restart / Quit
+  Map area    — 80×21 tile cells rendered from the tileset
+  Message bar — NetHack in-game messages
+  Debug panel — raw protocol log for development
+
+Engine and tileset paths are resolved in this order:
+    1. Environment variables (HACK2_ENGINE, HACK2_ENGINE_ARGS, HACK2_TILESET)
+    2. ~/.config/hack-client/config.ini  (see client_config.py)
+    3. Hard-coded fallbacks pointing at the sibling Hack2-1 checkout.
+"""
+
+import os
+import shlex
+
+import pygame
+import pygame_gui
+from pygame_gui import UI_DROP_DOWN_MENU_CHANGED
+
+from bridge_ui.protocol import fmt_key, fmt_line, format_status_lines
+from bridge_ui.engine_client import Engine
+from ui_tileset import Tileset, TILE_W, TILE_H
+from ui_input import key_to_char
+from ui_prefs import PrefsDialog
+from config import load_prefs, save_prefs
+from ui_options_dialog import OptionsDialog
+from nethackrc import load_nethackrc, save_nethackrc
+from client_config import load_client_config
+from ui_layout import Layout, MAP_COLS, MAP_ROWS, MENU_H, PANEL_W_DEFAULT, STATUS_H
+from ui_char_panel import CharPanel
+from ui_highscore import HighScoreDialog
+from protocol_events import ProtocolRuntimeState
+from ui_tooltip import EquipmentTooltip
+
+# ---------------------------------------------------------------------------
+# Initial window geometry — Layout object owns all derived values.
+# ---------------------------------------------------------------------------
+_INIT_LAYOUT = Layout(MAP_COLS * TILE_W + PANEL_W_DEFAULT, 0, show_debug=True)
+WIN_W = _INIT_LAYOUT.win_w
+WIN_H = _INIT_LAYOUT.win_h
+
+# ---------------------------------------------------------------------------
+# Colours
+# ---------------------------------------------------------------------------
+C_BG        = (20,  20,  20)
+C_MENU_BG   = (45,  45,  45)
+C_MENU_FG   = (220, 220, 220)
+C_MENU_HOV  = (80,  90,  160)
+C_MENU_LINE = (70,  70,  70)
+C_DROP_BG   = (55,  55,  55)
+C_MAP_BG    = (0,   0,   0)
+C_MSG_BG    = (12,  12,  30)
+_PROMPT_H   = 20   # height reserved below msg UITextBox for yn/getlin UILabel
+C_PROMPT_FG = (255, 255, 100)
+C_STATUS_FG = (210, 210, 180)
+C_HP_GREEN  = (100, 220, 100)
+C_HP_YELLOW = (220, 220,  80)
+C_HP_RED    = (220,  80,  80)
+C_DBG_HDR   = (50,  120, 50)   # separator line + HTML header colour
+
+
+def _hex(rgb):
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def _hesc(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+C_MAP_BORDER_OUTER = (55,  75,  110)   # muted steel blue
+C_MAP_BORDER_INNER = (30,  45,  70)    # darker inset line
+
+DEBUG_MAX = 200   # lines kept in the debug ring buffer
+
+
+def _record_path():
+    """Return the path to NetHack's high-score record file.
+
+    HACK2_RECORD overrides; otherwise the path is derived from the engine
+    binary's install location, falling back to the canonical install dir.
+    """
+    explicit = os.environ.get("HACK2_RECORD")
+    if explicit:
+        return explicit
+    return os.path.expanduser("~/nh/install/games/lib/nethackdir/record")
+
+
+# ---------------------------------------------------------------------------
+# Menu bar
+# ---------------------------------------------------------------------------
+GAME_MENU_ITEMS = [
+    "Game",  # header / reset target — not a real action
+    "New Game", "Restart", "Save Game",
+    "Preferences...", "Options...", "High Scores...",
+    "Quit",
+]
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+def main():
+    client_cfg = load_client_config()
+    engine_path  = (os.environ.get("HACK2_ENGINE")
+                    or client_cfg.engine.command
+                    or "nethack/src/nethack")
+    tileset_path = (os.environ.get("HACK2_TILESET")
+                    or client_cfg.skin.tileset
+                    or "images/tilesets/duskhack16x-1.bmp")
+    engine_args_env = os.environ.get("HACK2_ENGINE_ARGS")
+    if engine_args_env is not None:
+        engine_args = tuple(shlex.split(engine_args_env))
+    elif client_cfg.engine.args:
+        engine_args = client_cfg.engine.args
+    else:
+        engine_args = ("-whack2bridge",)
+
+    pygame.init()
+    show_debug  = True
+    show_panel  = True
+    maximized   = False
+    layout      = Layout(WIN_W, 0, show_debug=show_debug, show_panel=show_panel)
+    screen = pygame.display.set_mode((layout.win_w, layout.win_h), pygame.RESIZABLE)
+    pygame.display.set_caption("Hack2")
+    clock = pygame.time.Clock()
+    prefs = load_prefs()
+    font  = pygame.font.SysFont(prefs.font_name, prefs.font_size)
+    # pygame.key.set_repeat is unreliable on some Linux/SDL2 combinations —
+    # we drive repeat in-loop via pygame.key.get_pressed() instead.
+    tiles = Tileset(tileset_path)
+
+    # number_pad comes straight from ~/.nethackrc so the frontend and engine
+    # always agree on whether digits are movement or count prefixes.  Values
+    # "1" and "2" are numpad-movement modes in NetHack; "0" is vi-keys.
+    numpad_mode = load_nethackrc().get("number_pad", "1") in ("1", "2")
+
+    engine = Engine(engine_path, engine_args, env=client_cfg.engine.env or None)
+    engine.start()
+
+    runtime_state    = ProtocolRuntimeState(debug_max=DEBUG_MAX)
+    char_panel       = CharPanel(layout, tiles)
+    dirty                  = True
+    _msg_scroll_to_bottom  = False   # acted on next frame after ui_manager.update()
+    _debug_scroll_bottom   = False
+    _prev_debug_len        = 0
+    _last_status_html      = ""
+    _last_prompt_text      = " "
+    _theme_path            = (client_cfg.skin.theme
+                              or os.path.join(os.path.dirname(__file__), "theme.json"))
+    ui_manager       = pygame_gui.UIManager((layout.win_w, layout.win_h), _theme_path)
+    game_menu        = pygame_gui.elements.UIDropDownMenu(
+        options_list=GAME_MENU_ITEMS,
+        starting_option="Game",
+        relative_rect=pygame.Rect(0, 0, 130, MENU_H),
+        manager=ui_manager,
+    )
+    msg_box = pygame_gui.elements.UITextBox(
+        html_text=" ",
+        relative_rect=pygame.Rect(0, layout.msg_y,
+                                  layout.content_w, layout.msg_h - _PROMPT_H),
+        manager=ui_manager,
+    )
+    debug_box = pygame_gui.elements.UITextBox(
+        html_text=" ",
+        relative_rect=pygame.Rect(layout.panel_x, layout.panel_y,
+                                  max(1, layout.panel_w), layout.panel_h),
+        manager=ui_manager,
+        object_id="#debug_box",
+    )
+    if layout.panel_w == 0:
+        debug_box.hide()
+    status_box = pygame_gui.elements.UITextBox(
+        html_text=" ",
+        relative_rect=pygame.Rect(0, layout.status_y,
+                                  layout.content_w, max(STATUS_H, layout.status_h)),
+        manager=ui_manager,
+        object_id="#status_box",
+    )
+    if layout.status_h == 0:
+        status_box.hide()
+    prompt_label = pygame_gui.elements.UILabel(
+        relative_rect=pygame.Rect(0, layout.msg_y + layout.msg_h - _PROMPT_H,
+                                  layout.content_w, _PROMPT_H),
+        text=" ",
+        manager=ui_manager,
+        object_id="#prompt_label",
+    )
+    equipment_tooltip = EquipmentTooltip()
+    active_tooltip   = None   # (tooltip_data, anchor_pos) or None
+
+    # Software key-repeat state (see note at set_repeat call site).
+    held_key      = None   # pygame key constant of the currently held key
+    held_char     = None   # char last sent for held_key
+    next_repeat   = 0      # pygame.time.get_ticks() when next repeat fires
+    NO_REPEAT     = {pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER,
+                     pygame.K_TAB, pygame.K_BACKSPACE}
+
+    def on_action(action):
+        nonlocal dirty, font, numpad_mode
+        if action == "New Game":
+            runtime_state.reset_for_new_game(char_panel)
+            engine.restart()
+            dirty = True
+        elif action == "Restart":
+            runtime_state.reset_for_new_game(char_panel)
+            engine.restart()
+            dirty = True
+        elif action == "Save Game":
+            # NetHack's save command — prompts "Really save? [yn]", writes
+            # the save file, then exits.  The yn prompt arrives through the
+            # normal msg.yn event and the user confirms with 'y'.
+            engine.send(fmt_key("S"))
+            dirty = True
+        elif action == "Preferences...":
+            dlg = PrefsDialog(screen, prefs)
+            if dlg.run():
+                save_prefs(prefs)
+                font = pygame.font.SysFont(prefs.font_name, prefs.font_size)
+            dirty = True
+        elif action == "Options...":
+            dlg = OptionsDialog(screen, load_nethackrc())
+            if dlg.run():
+                save_nethackrc(dlg.opts)
+                numpad_mode = dlg.opts.get("number_pad", "1") in ("1", "2")
+            dirty = True
+        elif action == "High Scores...":
+            HighScoreDialog(screen, _record_path()).run()
+            dirty = True
+        elif action == "Quit":
+            return False
+        return True
+
+    running = True
+    while running:
+        time_delta = clock.tick(30) / 1000.0
+        mouse_pos = pygame.mouse.get_pos()
+
+        for event in pygame.event.get():
+            consumed = ui_manager.process_events(event)
+
+            if event.type == pygame.QUIT:
+                running = False
+
+            elif event.type == UI_DROP_DOWN_MENU_CHANGED:
+                action = event.text
+                game_menu.kill()
+                game_menu = pygame_gui.elements.UIDropDownMenu(
+                    options_list=GAME_MENU_ITEMS,
+                    starting_option="Game",
+                    relative_rect=pygame.Rect(0, 0, 130, MENU_H),
+                    manager=ui_manager,
+                )
+                if action != "Game" and not on_action(action):
+                    running = False
+                dirty = True
+
+            elif event.type == pygame.MOUSEMOTION:
+                dirty = True
+
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 3:
+                if layout.panel_w > 0:
+                    hovered_item = char_panel.item_at_screen_position(event.pos)
+                    if hovered_item is not None:
+                        item_name = hovered_item.clean_name or hovered_item.name
+                        tooltip_data = equipment_tooltip.lookup(item_name)
+                        if tooltip_data is not None:
+                            # Toggle off if the same item is right-clicked again
+                            if active_tooltip and active_tooltip[0] is tooltip_data:
+                                active_tooltip = None
+                            else:
+                                active_tooltip = (tooltip_data, event.pos)
+                        else:
+                            active_tooltip = None
+                    else:
+                        active_tooltip = None
+                dirty = True
+
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                active_tooltip = None
+                if not consumed and runtime_state.pending is None:
+                    mouse_x, mouse_y = event.pos
+                    if (layout.map_x <= mouse_x < layout.map_x + layout.map_w and
+                            layout.map_y <= mouse_y < layout.map_y + layout.map_h):
+                        target_col = (mouse_x - layout.map_x) // TILE_W
+                        target_row = (mouse_y - layout.map_y) // TILE_H
+                        if runtime_state.player_pos is not None:
+                            player_col, player_row = runtime_state.player_pos
+                            delta_x = target_col - player_col
+                            delta_y = target_row - player_row
+                            if delta_x != 0 or delta_y != 0:
+                                step_x = (1 if delta_x > 0 else -1) if delta_x != 0 else 0
+                                step_y = (1 if delta_y > 0 else -1) if delta_y != 0 else 0
+                                # Mouse clicks send one step in the clicked direction.
+                                vi_direction_map = {
+                                    ( 0,-1):"k",( 0, 1):"j",(-1, 0):"h",(1, 0):"l",
+                                    (-1,-1):"y",(1,-1):"u",(-1, 1):"b",(1, 1):"n",
+                                }
+                                numpad_direction_map = {
+                                    ( 0,-1):"8",( 0, 1):"2",(-1, 0):"4",(1, 0):"6",
+                                    (-1,-1):"7",(1,-1):"9",(-1, 1):"1",(1, 1):"3",
+                                }
+                                direction_map = numpad_direction_map if numpad_mode else vi_direction_map
+                                direction_key = direction_map.get((step_x, step_y))
+                                if direction_key:
+                                    engine.send(fmt_key(direction_key))
+                if layout.panel_w > 0:
+                    char_panel.handle_mouse_click(event.pos)
+                dirty = True
+
+            elif event.type == pygame.MOUSEWHEEL:
+                mouse_x, mouse_y = pygame.mouse.get_pos()
+                if layout.panel_w > 0 and mouse_x >= layout.panel_x:
+                    char_panel.scroll_inventory_list(event.y)
+                    dirty = True
+
+            elif event.type == pygame.KEYDOWN:
+                if active_tooltip is not None:
+                    active_tooltip = None
+                    dirty = True
+                if consumed:
+                    pass
+                elif runtime_state.pending in ("getlin", "extcmd"):
+                    typed_input = key_to_char(event, numpad_mode)
+                    if typed_input == "\r":
+                        engine.send(fmt_line(runtime_state.line_buf))
+                        runtime_state.pending = None
+                        runtime_state.line_buf = ""
+                    elif typed_input == "\033":
+                        engine.send(fmt_line("\033"))
+                        runtime_state.pending = None
+                        runtime_state.line_buf = ""
+                    elif typed_input == "\010" and runtime_state.line_buf:
+                        runtime_state.line_buf = runtime_state.line_buf[:-1]
+                    elif typed_input and typed_input >= " ":
+                        runtime_state.line_buf += typed_input
+                    dirty = True
+                elif runtime_state.pending == "yn":
+                    typed_input = key_to_char(event, numpad_mode)
+                    if typed_input == "\033":
+                        engine.send(fmt_key("\033"))
+                        runtime_state.pending = None
+                        runtime_state.yn_keys = ""
+                    elif typed_input and (
+                            not runtime_state.yn_keys
+                            or typed_input.lower() in runtime_state.yn_keys.lower()):
+                        engine.send(fmt_key(typed_input))
+                        runtime_state.pending = None
+                        runtime_state.yn_keys = ""
+                    dirty = True
+                else:
+                    # F11 — maximize / restore.
+                    if event.key == pygame.K_F11:
+                        if not maximized:
+                            maximized = True
+                            info = pygame.display.Info()
+                            screen = pygame.display.set_mode(
+                                (info.current_w, info.current_h), pygame.RESIZABLE)
+                        else:
+                            maximized = False
+                            screen = pygame.display.set_mode(
+                                (WIN_W, layout.win_h), pygame.RESIZABLE)
+                        layout = Layout(screen.get_width(), 0,
+                                        show_debug=show_debug,
+                                        show_panel=show_panel)
+                        char_panel._layout = layout
+                        dirty = True
+                        typed_input = None
+                    # F1 — toggle protocol log (right panel).
+                    elif event.key == pygame.K_F1:
+                        show_debug = not show_debug
+                        new_w = screen.get_width()
+                        if show_debug and new_w < MAP_COLS * TILE_W + PANEL_W_DEFAULT:
+                            new_w = MAP_COLS * TILE_W + PANEL_W_DEFAULT
+                        layout = Layout(new_w, 0,
+                                        show_debug=show_debug,
+                                        show_panel=show_panel)
+                        char_panel._layout = layout
+                        screen = pygame.display.set_mode(
+                            (layout.win_w, layout.win_h), pygame.RESIZABLE)
+                        dirty = True
+                        typed_input = None
+                    # F2 — toggle character sheet (bottom strip).
+                    elif event.key == pygame.K_F2:
+                        show_panel = not show_panel
+                        layout = Layout(screen.get_width(), 0,
+                                        show_debug=show_debug,
+                                        show_panel=show_panel)
+                        char_panel._layout = layout
+                        screen = pygame.display.set_mode(
+                            (layout.win_w, layout.win_h), pygame.RESIZABLE)
+                        dirty = True
+                        typed_input = None
+                    else:
+                        typed_input = key_to_char(event, numpad_mode)
+                    if typed_input:
+                        for key_char in typed_input:
+                            engine.send(fmt_key(key_char))
+                        # Repeat tracks single-char sends only.  Multi-char
+                        # sequences (run/fight prefixes) don't auto-repeat —
+                        # NetHack's own run handles continuation.
+                        if len(typed_input) == 1 and event.key not in NO_REPEAT:
+                            held_key    = event.key
+                            held_char   = typed_input
+                            next_repeat = pygame.time.get_ticks() + prefs.key_repeat_delay
+                        else:
+                            held_key  = None
+                            held_char = None
+
+            elif event.type == pygame.KEYUP:
+                if event.key == held_key:
+                    held_key  = None
+                    held_char = None
+
+            elif event.type == pygame.VIDEORESIZE:
+                # SDL2 has already resized the surface — do NOT call set_mode()
+                # again or it will snap the window back.  Just rebuild layout.
+                layout = Layout(screen.get_width(), 0,
+                                show_debug=show_debug,
+                                show_panel=show_panel)
+                char_panel._layout = layout
+                ui_manager.set_window_resolution((screen.get_width(), screen.get_height()))
+                msg_box.set_relative_rect(pygame.Rect(
+                    0, layout.msg_y, layout.content_w, layout.msg_h - _PROMPT_H))
+                prompt_label.set_relative_rect(pygame.Rect(
+                    0, layout.msg_y + layout.msg_h - _PROMPT_H,
+                    layout.content_w, _PROMPT_H))
+                if layout.panel_w > 0:
+                    debug_box.set_relative_rect(pygame.Rect(
+                        layout.panel_x, layout.panel_y,
+                        layout.panel_w, layout.panel_h))
+                    debug_box.show()
+                else:
+                    debug_box.hide()
+                if layout.status_h > 0:
+                    status_box.set_relative_rect(pygame.Rect(
+                        0, layout.status_y, layout.content_w, layout.status_h))
+                    status_box.show()
+                else:
+                    status_box.hide()
+                _last_status_html = ""   # force status redraw at new size
+                maximized = False
+                dirty = True
+
+        # Pull engine output on the main thread, then drain parsed events.
+        engine.pump_output()
+
+        # Drain all engine output queued since last frame
+        processed_any, clear_repeat_state = runtime_state.drain_engine_queue(
+            engine.q, screen, font, engine, char_panel
+        )
+        if clear_repeat_state:
+            held_key = None
+            held_char = None
+        if processed_any:
+            dirty = True
+
+        # Software key-repeat: if a tracked key is still physically held and
+        # neither a prompt nor a menu is consuming input, fire repeats on the
+        # configured interval.
+        if held_key is not None and runtime_state.pending is None:
+            if pygame.key.get_pressed()[held_key]:
+                now = pygame.time.get_ticks()
+                if now >= next_repeat:
+                    engine.send(fmt_key(held_char))
+                    next_repeat = now + prefs.key_repeat_interval
+            else:
+                held_key  = None
+                held_char = None
+
+        ui_manager.update(time_delta)
+
+        # Scroll log boxes to bottom one frame after content was appended
+        # (scroll_bar only exists after update processes the new layout).
+        if _msg_scroll_to_bottom and msg_box.scroll_bar is not None:
+            msg_box.scroll_bar.set_scroll_from_start_percentage(1.0)
+            _msg_scroll_to_bottom = False
+        if _debug_scroll_bottom and debug_box.scroll_bar is not None:
+            debug_box.scroll_bar.set_scroll_from_start_percentage(1.0)
+            _debug_scroll_bottom = False
+
+        # ── Background fill (prevents transparent gaps between panels) ───
+        screen.fill(C_BG)
+
+        # ── Map area ─────────────────────────────────────────────────────
+        map_bg = tuple(prefs.map_bg_color)
+        pygame.draw.rect(screen, map_bg,
+                 (layout.map_x, layout.map_y, layout.map_w, layout.map_h))
+        for (cx, cy), (_, tile_idx) in runtime_state.cell_buf.items():
+            px = layout.map_x + cx * TILE_W
+            py = layout.map_y + cy * TILE_H
+            if (layout.map_x <= px < layout.map_x + layout.map_w and
+                    layout.map_y <= py < layout.map_y + layout.map_h):
+                tiles.blit_tile(screen, tile_idx, px, py)
+        pygame.draw.rect(screen, C_MAP_BORDER_OUTER,
+                 (layout.map_x, layout.map_y, layout.map_w, layout.map_h), 2)
+        pygame.draw.rect(screen, C_MAP_BORDER_INNER,
+                 (layout.map_x + 2, layout.map_y + 2,
+                  layout.map_w - 4, layout.map_h - 4), 1)
+
+        # ── Right panel (protocol log) ────────────────────────────────────
+        if layout.panel_w > 0:
+            pygame.draw.line(screen, C_DBG_HDR,
+                             (layout.panel_x, layout.panel_y),
+                             (layout.panel_x, layout.panel_y + layout.panel_h))
+            cur_debug_len = len(runtime_state.debug_log)
+            if cur_debug_len != _prev_debug_len:
+                _prev_debug_len = cur_debug_len
+                hdr = '<font color="{}">\u2500\u2500 protocol log \u2500\u2500 (F1 to hide)</font><br>'.format(
+                    _hex(C_DBG_HDR))
+                lines = "".join(
+                    '<font color="#50c850">{}</font><br>'.format(_hesc(raw[:160]))
+                    for raw in runtime_state.debug_log
+                )
+                debug_box.set_text(hdr + lines)
+                _debug_scroll_bottom = True
+
+        cw = layout.content_w   # width of left column (map/status/msg/char)
+
+        # ── Status strip (hidden when char-sheet strip visible) ─────────
+        if layout.status_h > 0:
+            st = runtime_state.stats
+            line0, line1 = format_status_lines(st)
+            hp_color = C_STATUS_FG
+            if st.hpmax > 0:
+                pct = st.hp / st.hpmax
+                hp_color = (C_HP_GREEN if pct >= 0.75
+                            else (C_HP_YELLOW if pct >= 0.40 else C_HP_RED))
+            new_status_html = '<font color="{}">{}</font><br><font color="{}">{}</font>'.format(
+                _hex(C_STATUS_FG), _hesc(line0[:160]),
+                _hex(hp_color),    _hesc(line1[:160]))
+            if new_status_html != _last_status_html:
+                status_box.set_text(new_status_html)
+                _last_status_html = new_status_html
+
+        # ── Message bar ──────────────────────────────────────────────────
+        if runtime_state.msg_log.needs_reset:
+            msg_box.set_text(" ")
+            runtime_state.msg_log.needs_reset = False
+            _msg_scroll_to_bottom = True
+        pending_html = runtime_state.msg_log.drain_pending_html()
+        if pending_html:
+            msg_box.append_html_text(pending_html)
+            _msg_scroll_to_bottom = True
+
+        # ── Menu bar background (pygame-gui draws the dropdown on top) ───
+        pygame.draw.rect(screen, C_MENU_BG, (0, 0, layout.win_w, MENU_H))
+        pygame.draw.line(screen, C_MENU_LINE, (0, MENU_H - 1), (layout.win_w, MENU_H - 1))
+
+        # Numpad-mode indicator, right edge of menu bar — display only.
+        ind_text  = "num: on" if numpad_mode else "num: off"
+        ind_color = C_PROMPT_FG if numpad_mode else C_MENU_FG
+        ind_surf  = font.render(ind_text, True, ind_color)
+        ind_x     = layout.win_w - ind_surf.get_width() - 8
+        ind_y     = (MENU_H - ind_surf.get_height()) // 2
+        screen.blit(ind_surf, (ind_x, ind_y))
+
+        # ── Prompt label (yn / getlin) ───────────────────────────────────
+        if runtime_state.pending == "yn" and runtime_state.yn_keys:
+            new_prompt = "[" + runtime_state.yn_keys + "] "
+        elif runtime_state.pending in ("getlin", "extcmd"):
+            prefix = "# " if runtime_state.pending == "extcmd" else "> "
+            new_prompt = prefix + runtime_state.line_buf + "_"
+        else:
+            new_prompt = " "
+        if new_prompt != _last_prompt_text:
+            prompt_label.set_text(new_prompt)
+            _last_prompt_text = new_prompt
+
+        # ── pygame-gui widgets (msg box, debug log, status, dropdown) ────
+        ui_manager.draw_ui(screen)
+
+        # ── Character sheet drawn AFTER pygame-gui so it isn't covered ───
+        if layout.char_h > 0:
+            char_panel.draw(screen, font, runtime_state.current_turn)
+
+        # ── Equipment tooltip popup (floats above char panel) ────────────
+        if active_tooltip is not None:
+            tooltip_data, anchor_pos = active_tooltip
+            equipment_tooltip.draw_popup(
+                screen, font, tooltip_data, anchor_pos,
+                layout.win_w, layout.win_h,
+            )
+
+        pygame.display.flip()
+        dirty = False
+
+    engine.stop()
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    main()

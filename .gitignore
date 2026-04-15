@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+build/
+dist/
+
+# Third-party rulebook PDFs — copyrighted, large, not source.
+reference/
+
+# Generated clang-tidy output from the sibling C build.
+checks.json

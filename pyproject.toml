@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hack-client"
+version = "0.1.0"
+description = "Python client and protocol library for the hack2bridge stdio protocol."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "NGPL" }
+authors = [{ name = "Eric" }]
+
+dependencies = []
+
+[project.optional-dependencies]
+pygame = [
+    "pygame-ce>=2.5.7",
+    "pygame-gui>=0.6.12",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["bridge_ui"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
