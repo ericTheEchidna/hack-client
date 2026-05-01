@@ -13,7 +13,7 @@ Toggle with F2.
 
 from dataclasses import dataclass
 import pygame
-from protocol import Inventory
+from bridge_ui.protocol import Inventory
 
 # ---------------------------------------------------------------------------
 # Worn-mask bits (prop.h W_* constants)
@@ -453,7 +453,7 @@ class CharPanel:
                              (stats_column_x + column_width - padding, current_draw_y))
 
         # ── Attributes ───────────────────────────────────────────────────────
-        from protocol import st_display
+        from bridge_ui.protocol import st_display
         _render_stat_pair("St", "st",  st_display(stats.st), "In", "in_", str(stats.in_))
         current_draw_y += line_height
         _render_stat_pair("Dx", "dx",  str(stats.dx),        "Wi", "wi",  str(stats.wi))

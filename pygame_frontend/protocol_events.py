@@ -15,7 +15,7 @@ import pygame
 from ui_death_screen import DeathScreen, _DEATH_IMAGE_PATH
 from ui_menu_dialog import MenuDialog
 from ui_msg_log import MsgLog
-from protocol import (
+from bridge_ui.protocol import (
     EngineHello,
     MapCell, MapClear, MapEnd, GameTurn, GameEnd,
     MsgLine, MsgYn, MsgGetlin, MsgExtcmd, MsgPrev,

@@ -23,10 +23,10 @@ import pygame
 import pygame_gui
 from pygame_gui import UI_DROP_DOWN_MENU_CHANGED
 
-from protocol import fmt_key, fmt_line, format_status_lines
+from bridge_ui.protocol import fmt_key, fmt_line, format_status_lines
 from ui_tileset import Tileset, TILE_W, TILE_H
 from ui_input import key_to_char
-from engine_client import Engine
+from bridge_ui.engine_client import Engine
 from ui_prefs import PrefsDialog
 from config import load_prefs, save_prefs
 from ui_options_dialog import OptionsDialog
