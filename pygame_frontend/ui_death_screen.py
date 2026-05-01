@@ -25,7 +25,7 @@ C_PANEL      = (0,   0,   0,   175)  # dark semi-transparent banner
 C_PANEL_BORDER = (80, 60, 40)
 
 _DEATH_IMAGE_PATH = os.path.normpath(
-    os.path.join(os.path.dirname(__file__), "..", "..", "images", "death.png")
+    os.path.join(os.path.dirname(__file__), "..", "images", "death.png")
 )
 
 # ── Layout ───────────────────────────────────────────────────────────────

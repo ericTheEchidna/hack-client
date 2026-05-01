@@ -68,6 +68,10 @@ class Engine:
             except queue.Empty:
                 break
 
+    @property
+    def is_running(self):
+        return self._proc is not None and self._proc.poll() is None
+
     def send(self, text):
         if self._proc and self._proc.stdin:
             try:

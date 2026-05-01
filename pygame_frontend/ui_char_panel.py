@@ -30,7 +30,7 @@ W_SWAPWEP= 0x00000400
 W_AMUL   = 0x00010000
 W_RINGL  = 0x00020000
 W_RINGR  = 0x00040000
-W_QUIVER = 0x00000800   # quivered/readied missile
+W_QUIVER = 0x00000200   # quivered/readied missile (NetHack 3.7 prop.h)
 
 EQUIP_SLOTS = [
     ("Weapon",   W_WEP),
