@@ -159,6 +159,28 @@ def _get_buc_status_color(buc_status):
     return _BUC_STATUS_COLORS.get(buc_status, C_BUC_UNKNOWN)
 
 
+def _item_display_name(item):
+    """Return a display name for an InvItem that includes erosion and enchantment.
+
+    Prefers item.name (doname) over item.clean_name (xname) because doname
+    includes rust/erosion prefixes and enchantment (+N/-N), which xname omits.
+    Strips the leading article (a/an/the) and trailing worn-status parenthetical
+    produced by doname (e.g. "(being worn)", "(wielded)").
+    """
+    name = item.name
+    if name:
+        for art in ("an ", "a ", "the "):
+            if name.lower().startswith(art):
+                name = name[len(art):]
+                break
+        paren = name.rfind(" (")
+        if paren >= 0:
+            name = name[:paren]
+        if name:
+            return name
+    return item.clean_name
+
+
 # ── Player condition display ──────────────────────────────────────────────────
 
 # Colour for each condition tag.  Ungrouped → C_PANEL_DIM fallback.
@@ -554,7 +576,7 @@ class CharPanel:
                     surface.blit(scaled_tile_surface, (tile_blit_x, tile_blit_y))
 
                     # Item name centred at bottom of box
-                    item_display_name = equipped_item.clean_name or equipped_item.name
+                    item_display_name = _item_display_name(equipped_item)
                     item_buc_color    = _get_buc_status_color(equipped_item.buc)
                     max_name_pixel_width = box_pixel_width - 4
                     while item_display_name and font.size(item_display_name)[0] > max_name_pixel_width:

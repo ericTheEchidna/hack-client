@@ -7,11 +7,14 @@ this package rather than reinventing the parser or process wrapper.
 
 from .engine_client import Engine
 from .protocol import (
+    AnimFrame,
     Inventory,
     InvItem,
     MenuItem,
     MsgLine,
+    SoundPlay,
     format_status_lines,
+    fmt_anim_ack,
     fmt_key,
     fmt_line,
     fmt_menu_done,
@@ -20,12 +23,15 @@ from .protocol import (
 )
 
 __all__ = [
+    "AnimFrame",
     "Engine",
     "Inventory",
     "InvItem",
     "MenuItem",
     "MsgLine",
+    "SoundPlay",
     "format_status_lines",
+    "fmt_anim_ack",
     "fmt_key",
     "fmt_line",
     "fmt_menu_done",

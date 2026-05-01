@@ -1,11 +1,16 @@
 """Subprocess wrapper for the NetHack bridge engine."""
 
+import logging
 import os
 import queue
 import subprocess
 import sys
 
-from .protocol import parse_engine_line
+from .protocol import parse_engine_line, EngineHello
+
+_log = logging.getLogger(__name__)
+
+_LEGACY_HELLO = EngineHello(version=0, caps=frozenset())
 
 
 class Engine:
@@ -18,6 +23,7 @@ class Engine:
         self._proc = None
         self._stdout_buffer = b""
         self.q = queue.Queue()  # (raw_line, parsed)
+        self._saw_hello = False
 
     def start(self):
         if self._env_overrides:
@@ -54,6 +60,7 @@ class Engine:
                     pass
             self._proc = None
         self._stdout_buffer = b""
+        self._saw_hello = False
 
         while not self.q.empty():
             try:
@@ -88,6 +95,13 @@ class Engine:
                 while b"\n" in self._stdout_buffer:
                     raw_line, self._stdout_buffer = self._stdout_buffer.split(b"\n", 1)
                     line = raw_line.decode("utf-8", errors="replace")
-                    self.q.put((line, parse_engine_line(line)))
+                    ev = parse_engine_line(line)
+                    if isinstance(ev, EngineHello):
+                        self._saw_hello = True
+                    elif not self._saw_hello:
+                        _log.warning("no engine.hello before first event; assuming legacy bridge")
+                        self.q.put(("", _LEGACY_HELLO))
+                        self._saw_hello = True
+                    self.q.put((line, ev))
         except (ValueError, OSError):
             return

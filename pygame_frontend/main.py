@@ -15,7 +15,9 @@ Environment:
     HACK2_TILESET — path to tileset BMP (default: images/tilesets/duskhack16x-1.bmp)
 """
 
+import logging
 import os
+import sys
 
 import pygame
 import pygame_gui
@@ -30,7 +32,7 @@ from config import load_prefs, save_prefs
 from ui_options_dialog import OptionsDialog
 from nethackrc import load_nethackrc, save_nethackrc, install_sound_config
 from ui_layout import Layout, MAP_COLS, MAP_ROWS, MENU_H, PANEL_W_DEFAULT, STATUS_H
-from ui_char_panel import CharPanel
+from ui_char_panel import CharPanel, _item_display_name
 from ui_highscore import HighScoreDialog
 from protocol_events import ProtocolRuntimeState
 from ui_tooltip import EquipmentTooltip
@@ -176,7 +178,7 @@ def main():
     if layout.status_h == 0:
         status_box.hide()
     equipment_tooltip = EquipmentTooltip()
-    active_tooltip   = None   # (tooltip_data, anchor_pos) or None
+    active_tooltip   = None   # (tooltip_data, anchor_pos, item_slot) or None
 
     # Software key-repeat state (see note at set_repeat call site).
     held_key      = None   # pygame key constant of the currently held key
@@ -184,6 +186,12 @@ def main():
     next_repeat   = 0      # pygame.time.get_ticks() when next repeat fires
     NO_REPEAT     = {pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER,
                      pygame.K_TAB, pygame.K_BACKSPACE}
+
+    def _capture_player_name():
+        name = runtime_state.stats.name
+        if name:
+            prefs.last_player_name = name
+            save_prefs(prefs)
 
     def on_action(action):
         nonlocal font, numpad_mode
@@ -193,15 +201,18 @@ def main():
             tts_player.reset()
             engine.restart()
         elif action == "Restart":
+            _capture_player_name()
             runtime_state.reset_for_new_game(char_panel)
             commentator.reset()
             tts_player.reset()
-            engine.restart()
+            engine.restart(player_name=prefs.last_player_name or None)
         elif action == "Save Game":
-            # NetHack's save command — prompts "Really save? [yn]", writes
-            # the save file, then exits.  The yn prompt arrives through the
-            # normal msg.yn event and the user confirms with 'y'.
-            engine.send(fmt_key("S"))
+            # Only save when the game is free to accept a command. If it's
+            # already waiting for a prompt reply, injecting 'S' would corrupt
+            # that prompt instead of triggering save.
+            if runtime_state.pending is None and engine.is_running:
+                engine.send(fmt_key("S"))
+                engine.send(fmt_key("y"))
         elif action == "Preferences...":
             dlg = PrefsDialog(screen, prefs)
             if dlg.run():
@@ -246,14 +257,18 @@ def main():
                 if layout.panel_w > 0:
                     hovered_item = char_panel.item_at_screen_position(event.pos)
                     if hovered_item is not None:
-                        item_name = hovered_item.clean_name or hovered_item.name
-                        tooltip_data = equipment_tooltip.lookup(item_name)
+                        lookup_name = hovered_item.clean_name or hovered_item.name
+                        tooltip_data = equipment_tooltip.lookup(lookup_name)
                         if tooltip_data is not None:
-                            # Toggle off if the same item is right-clicked again
-                            if active_tooltip and active_tooltip[0] is tooltip_data:
+                            # Use the richer display name (includes erosion/enchantment)
+                            kind, _old_title, lines = tooltip_data
+                            tooltip_data = (kind, _item_display_name(hovered_item), lines)
+                            # Toggle off if the same item slot is right-clicked again
+                            if (active_tooltip
+                                    and active_tooltip[2] == hovered_item.slot):
                                 active_tooltip = None
                             else:
-                                active_tooltip = (tooltip_data, event.pos)
+                                active_tooltip = (tooltip_data, event.pos, hovered_item.slot)
                         else:
                             active_tooltip = None
                     else:
@@ -439,6 +454,7 @@ def main():
         # the user must use the menu to start a new game.
         cur_engine_running = engine.is_running
         if _prev_engine_running and not cur_engine_running and not runtime_state.game_ended:
+            _capture_player_name()
             runtime_state.reset_for_new_game(char_panel)
             commentator.reset()
             tts_player.reset()
@@ -613,7 +629,7 @@ def main():
 
         # ── Equipment tooltip popup (floats above char panel) ────────────
         if active_tooltip is not None:
-            tooltip_data, anchor_pos = active_tooltip
+            tooltip_data, anchor_pos, _slot = active_tooltip
             equipment_tooltip.draw_popup(
                 screen, font, tooltip_data, anchor_pos,
                 layout.win_w, layout.win_h,

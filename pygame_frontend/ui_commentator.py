@@ -7,13 +7,15 @@ _CLAUDE_DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 _OLLAMA_DEFAULT_MODEL = "llama3"
 
 
-_SYSTEM_PROMPT = """\
+_MAX_COMMENT_CHARS = 100
+
+_SYSTEM_PROMPT = f"""\
 You are a sardonic dungeon spirit commenting on a NetHack run. You speak\
  mostly in plain English but occasionally slip into Gollum-ish muttering\
  when excited or disturbed. You're dry, darkly funny, sometimes helpful,\
  sometimes ominous. You have a particular fixation on gold and the Amulet\
- of Yendor. Keep every comment to one short sentence, under 100 characters.\
- No quotation marks. Vary your tone."""
+ of Yendor. Keep every comment to one short sentence, strictly under\
+ {_MAX_COMMENT_CHARS} characters. No quotation marks. Vary your tone."""
 
 # Minimum turns between periodic (non-event) comments
 _COMMENT_INTERVAL = 25
@@ -175,6 +177,7 @@ class Commentator:
                 context += f"\n\nYour last comments (do not repeat these topics or phrasings):\n{prior}"
             if event_name and event_name in _EVENT_PROMPTS:
                 context += f"\n\n[CONTEXT: {_EVENT_PROMPTS[event_name]}]"
+            context += f"\n\nRespond with exactly one sentence, under {_MAX_COMMENT_CHARS} characters."
 
             if self._backend() == "ollama":
                 text = self._fetch_ollama(context)
@@ -214,7 +217,7 @@ class Commentator:
             ],
             messages=[{"role": "user", "content": context}],
         )
-        return resp.content[0].text.strip().split("\n")[0][:160]
+        return resp.content[0].text.strip().split("\n")[0][:_MAX_COMMENT_CHARS]
 
     def _fetch_ollama(self, context):
         import json
@@ -234,4 +237,4 @@ class Commentator:
                                      headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read())
-        return data["message"]["content"].strip().split("\n")[0][:160]
+        return data["message"]["content"].strip().split("\n")[0][:_MAX_COMMENT_CHARS]

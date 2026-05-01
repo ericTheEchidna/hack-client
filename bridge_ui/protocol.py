@@ -206,6 +206,15 @@ class InvItemEvent:
 class InvEnd:
     pass
 
+@dataclass
+class SoundPlay:
+    file: str
+    vol: int = 100
+
+@dataclass
+class AnimFrame:
+    delay_ms: int = 50
+
 
 # ── Parsed status ────────────────────────────────────────────────────
 
@@ -331,6 +340,9 @@ _EVENT_FACTORIES = {
         time=_safe_int(p.get("time", 0)),
         props=frozenset(filter(None, p.get("props", "").split(","))),
     )),
+    ("sound", "play"):  lambda p: SoundPlay(file=p.get("file", ""),
+                                            vol=_safe_int(p.get("vol", 100))),
+    ("anim", "frame"):  lambda p: AnimFrame(delay_ms=_safe_int(p.get("delay_ms", 50))),
     ("inv", "begin"):   lambda p: InvBegin(),
     ("inv", "item"):    lambda p: InvItemEvent(slot=p.get("slot", "?"), tile=_safe_int(p.get("tile", -1)),
                                                cls=_safe_int(p.get("cls", 0)), worn=_safe_int(p.get("worn", 0)),
@@ -373,8 +385,9 @@ def fmt_key(key):
 
 
 def fmt_line(text):
-    """Format a text line as '> player.line text=...\\n'."""
-    return "> player.line text=%s\n" % text
+    """Format a text line as '> player.line text="..."\\n' (bridge requires quoted text)."""
+    escaped = text.replace('\\', '\\\\').replace('"', '\\"')
+    return '> player.line text="%s"\n' % escaped
 
 
 def fmt_menu_done(win_id, accs):
@@ -391,3 +404,8 @@ def fmt_menu_cancel(win_id):
 def fmt_text_dismiss(win_id):
     """Format a text-window dismiss response."""
     return "> text.dismiss id=%d\n" % win_id
+
+
+def fmt_anim_ack():
+    """Acknowledge an anim.frame event, unblocking the engine."""
+    return "> anim.ack\n"

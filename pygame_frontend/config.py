@@ -22,6 +22,7 @@ class Prefs:
     ai_ollama_url: str = "http://localhost:11434"
     tts_enabled: bool = False
     tts_model_path: str = ""           # path to a .onnx piper voice model
+    last_player_name: str = ""         # auto-filled on save; used by Restart to reload
 
 
 def _config_path():
