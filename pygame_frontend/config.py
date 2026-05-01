@@ -15,7 +15,13 @@ class Prefs:
     font_size: int = 13
     key_repeat_delay: int = 200        # ms before first repeat fires
     key_repeat_interval: int = 50      # ms between subsequent repeats
+    anim_delay_ms: int = 100           # ms per animation frame (missiles, beams)
     map_bg_color: list = field(default_factory=lambda: [0, 0, 0])
+    ai_backend: str = "claude"         # "claude", "ollama", or "disabled"
+    ai_model: str = ""                 # blank = use backend default
+    ai_ollama_url: str = "http://localhost:11434"
+    tts_enabled: bool = False
+    tts_model_path: str = ""           # path to a .onnx piper voice model
 
 
 def _config_path():

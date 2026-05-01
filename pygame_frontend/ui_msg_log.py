@@ -53,35 +53,30 @@ def _classify(text):
 
 class MsgLog:
     def __init__(self, maxlen=300):
-        self._entries  = collections.deque(maxlen=maxlen)
-        self._sent     = 0     # entries already pushed to UITextBox via append_html_text
-        self.needs_reset = True  # UITextBox should be cleared before next drain
+        self._entries = collections.deque(maxlen=maxlen)
+        self._scroll  = 0   # 0 = bottom (newest); positive = scrolled back
 
     def append(self, text, turn):
         self._entries.append(MsgLogEntry(text, _classify(text), turn))
+        self._scroll = 0   # new message resets to bottom
+
+    def scroll_by(self, delta):
+        """Positive delta scrolls toward older messages."""
+        max_scroll = max(0, len(self._entries) - 1)
+        self._scroll = max(0, min(max_scroll, self._scroll + delta))
+
+    @property
+    def scroll_offset(self):
+        return self._scroll
 
     def clear(self):
         self._entries.clear()
-        self._sent = 0
-        self.needs_reset = True
+        self._scroll = 0
 
-    def drain_pending_html(self):
-        """Return HTML for entries not yet sent to UITextBox, or None if nothing new."""
+    def visible_lines(self, max_lines):
+        """Return up to max_lines entries newest-last, respecting scroll."""
         entries = list(self._entries)
-        new_entries = entries[self._sent:]
-        if not new_entries:
-            return None
-        prev_turn = entries[self._sent - 1].turn if self._sent > 0 else None
-        parts = []
-        for entry in new_entries:
-            if entry.turn != prev_turn and prev_turn is not None:
-                parts.append('<font color="#404060">\u2500 T:{} \u2500</font><br>'.format(entry.turn))
-            prev_turn = entry.turn
-            hex_color = "#{:02x}{:02x}{:02x}".format(*entry.color)
-            safe = (entry.text[:160]
-                    .replace("&", "&amp;")
-                    .replace("<", "&lt;")
-                    .replace(">", "&gt;"))
-            parts.append('<font color="{}">{}</font><br>'.format(hex_color, safe))
-        self._sent = len(entries)
-        return "".join(parts)
+        total_entries = len(entries)
+        end_index = total_entries - self._scroll
+        start_index = max(0, end_index - max_lines)
+        return entries[start_index:end_index]

@@ -13,6 +13,7 @@ Toggle with F2.
 
 from dataclasses import dataclass
 import pygame
+from protocol import Inventory
 
 # ---------------------------------------------------------------------------
 # Worn-mask bits (prop.h W_* constants)
@@ -29,7 +30,6 @@ W_SWAPWEP= 0x00000400
 W_AMUL   = 0x00010000
 W_RINGL  = 0x00020000
 W_RINGR  = 0x00040000
-W_TOOL   = 0x00080000   # eyewear
 W_QUIVER = 0x00000800   # quivered/readied missile
 
 EQUIP_SLOTS = [
@@ -91,14 +91,12 @@ PAPER_DOLL_TILE_SCALE = 2
 CLS_WEAPON = 2
 CLS_ARMOR  = 3
 CLS_RING   = 4
-CLS_AMULET = 5
 CLS_TOOL   = 6
 CLS_FOOD   = 7
 CLS_POTION = 8
 CLS_SCROLL = 9
 CLS_BOOK   = 10   # spell book
 CLS_WAND   = 11
-CLS_GEM    = 13
 
 # (label, cls, tile_index)  — tile_index None = render label text instead
 # Tile indices from glyph2tile[]: dagger=794, leather armor=890,
@@ -131,9 +129,7 @@ C_HP_RED                = (220,  80,  80)
 C_PW_BLUE               = ( 80, 140, 220)
 C_SLOT_EMPTY            = (32,  34,  40)
 C_SLOT_FILL             = (45,  55,  78)
-C_PAPER_DOLL_VOID       = (18,  19,  24)   # unused grid cell background
 C_SLOT_LABEL            = (110, 115, 130)
-C_SLOT_FOREGROUND       = (205, 205, 185)
 C_SLOT_DIVIDER          = (38,  42,  52)
 C_TAB_ACTIVE            = (65,  78, 120)
 C_TAB_BG                = (36,  38,  46)
@@ -141,8 +137,6 @@ C_TAB_FOREGROUND        = (160, 160, 160)
 C_TAB_FOREGROUND_ACTIVE = (220, 220, 210)
 C_INVENTORY_ROW_A       = (30,  32,  38)
 C_INVENTORY_ROW_B       = (26,  28,  34)
-C_INVENTORY_FOREGROUND  = (205, 205, 185)
-C_INVENTORY_DIM         = (120, 120, 110)
 # BUC colours
 C_BUC_BLESSED           = (255, 255, 255)   # bold white
 C_BUC_UNCURSED          = (160, 160, 155)   # light grey
@@ -230,6 +224,15 @@ def _stat_change_is_improvement(stat_key, old_value, new_value):
     return not value_increased if stat_key in _STATS_WHERE_LOWER_IS_BETTER else value_increased
 
 
+def _draw_section_header(surface, font, x, y, width, label, padding=4):
+    """Draw a filled header bar with a label; returns the y below it."""
+    line_h = font.get_linesize()
+    bar_h = line_h + padding * 2
+    pygame.draw.rect(surface, C_PANEL_HEADER, (x, y, width, bar_h))
+    surface.blit(font.render(label, True, C_PANEL_FG), (x + padding, y + padding))
+    return y + bar_h
+
+
 def _draw_fill_bar(surface, rect, current_value, maximum_value, full_color, empty_color=C_BAR_BG):
     """Draw a horizontal fill bar where current_value is clamped to maximum_value."""
     pygame.draw.rect(surface, empty_color, rect)
@@ -257,7 +260,6 @@ class CharPanel:
         self._layout                        = layout
         self._tiles                         = tiles
         self._stats                         = None          # PlayerStats from protocol
-        from bridge_ui.protocol import Inventory
         self._inv                           = Inventory()
         self._active_category_filter        = None          # current category filter
         self._scroll_offset_per_category    = {}            # {category_key: scroll_offset} — persists per tab
@@ -266,6 +268,9 @@ class CharPanel:
         self._equipment_slot_click_regions  = []            # [(pygame.Rect, InvItem | None)] filled during draw
         self._last_seen_stat_values         = {}            # last-seen stat values for diffing
         self._stat_highlight_history        = {}            # {key: StatHighlight}
+
+    def update_layout(self, layout):
+        self._layout = layout
 
     def reset_stat_highlights(self):
         """Clear stat history — call on New Game / Restart so turn-0 diffs don't flash."""
@@ -352,7 +357,7 @@ class CharPanel:
         panel_total_width    = layout.char_w
         panel_total_height   = layout.char_h
         line_height          = font.get_linesize()
-        padding              = 25
+        padding              = 4
         scrollbar_pixel_width = 6
 
         # Divide into 3 equal columns.
@@ -382,12 +387,8 @@ class CharPanel:
         # ── Stats (left column) ───────────────────────────────────────────────
         current_draw_y = panel_top_y
 
-        pygame.draw.rect(surface, C_PANEL_HEADER,
-                         (stats_column_x, current_draw_y,
-                          column_width, line_height + padding * 2))
-        surface.blit(font.render("Character", True, C_PANEL_FG),
-                     (stats_column_x + padding, current_draw_y + padding))
-        current_draw_y += line_height + padding * 2
+        current_draw_y = _draw_section_header(
+            surface, font, stats_column_x, current_draw_y, column_width, "Character", padding)
 
         # Name and title
         surface.blit(font.render(stats.name[:28], True, C_PANEL_FG),
@@ -430,7 +431,7 @@ class CharPanel:
                              (stats_column_x + column_width - padding, current_draw_y))
 
         # ── Attributes ───────────────────────────────────────────────────────
-        from bridge_ui.protocol import st_display
+        from protocol import st_display
         _render_stat_pair("St", "st",  st_display(stats.st), "In", "in_", str(stats.in_))
         current_draw_y += line_height
         _render_stat_pair("Dx", "dx",  str(stats.dx),        "Wi", "wi",  str(stats.wi))
@@ -509,12 +510,8 @@ class CharPanel:
         # ── Equipment (middle column) — paper-doll grid ──────────────────────
         current_draw_y = panel_top_y
 
-        pygame.draw.rect(surface, C_PANEL_HEADER,
-                         (equipment_column_x, current_draw_y,
-                          column_width, line_height + padding * 2))
-        surface.blit(font.render("Equipment", True, C_PANEL_FG),
-                     (equipment_column_x + padding, current_draw_y + padding))
-        current_draw_y += line_height + padding * 2
+        current_draw_y = _draw_section_header(
+            surface, font, equipment_column_x, current_draw_y, column_width, "Equipment", padding)
 
         from ui_tileset import TILE_W, TILE_H
         scaled_tile_size     = TILE_W * PAPER_DOLL_TILE_SCALE   # square tiles
@@ -570,12 +567,8 @@ class CharPanel:
         # ── Inventory (right column) ──────────────────────────────────────────
         current_draw_y = panel_top_y
 
-        pygame.draw.rect(surface, C_PANEL_HEADER,
-                         (inventory_column_x, current_draw_y,
-                          inventory_column_width, line_height + padding * 2))
-        surface.blit(font.render("Inventory", True, C_PANEL_FG),
-                     (inventory_column_x + padding, current_draw_y + padding))
-        current_draw_y += line_height + padding * 2
+        current_draw_y = _draw_section_header(
+            surface, font, inventory_column_x, current_draw_y, inventory_column_width, "Inventory", padding)
 
         # Category tabs
         self._tab_click_regions = []

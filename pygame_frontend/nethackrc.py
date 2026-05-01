@@ -79,6 +79,58 @@ def save_nethackrc(opts, path=_RC_PATH):
         pass
 
 
+_SOUND_SENTINEL_START = "# BEGIN hack2 sound mappings\n"
+_SOUND_SENTINEL_END   = "# END hack2 sound mappings\n"
+
+
+def install_sound_config(sounds_dir, sounds_nh_path, path=_RC_PATH):
+    """Write SOUNDDIR and SOUND MESG lines into path.
+
+    Replaces any previous block delimited by the sentinel comments.
+    Call at startup before launching the engine so NetHack picks up the
+    current mapping file without requiring the user to edit ~/.nethackrc.
+    """
+    try:
+        sound_lines = []
+        with open(sounds_nh_path) as f:
+            for line in f:
+                if line.startswith("SOUND="):
+                    sound_lines.append(line if line.endswith("\n") else line + "\n")
+    except OSError:
+        return
+
+    try:
+        with open(path) as f:
+            existing = f.readlines()
+    except (FileNotFoundError, OSError):
+        existing = []
+
+    # Strip any previous block between sentinel lines.
+    filtered = []
+    inside = False
+    for line in existing:
+        if line == _SOUND_SENTINEL_START:
+            inside = True
+        elif line == _SOUND_SENTINEL_END:
+            inside = False
+        elif not inside:
+            filtered.append(line)
+
+    block = (
+        [_SOUND_SENTINEL_START]
+        + [f"SOUNDDIR={sounds_dir}\n"]
+        + sound_lines
+        + [_SOUND_SENTINEL_END]
+    )
+
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "w") as f:
+            f.writelines(filtered + block)
+    except OSError:
+        pass
+
+
 def _split_options(payload):
     """Split a comma-separated OPTIONS payload, respecting quoted strings."""
     tokens = []

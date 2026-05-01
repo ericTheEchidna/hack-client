@@ -8,13 +8,13 @@ of hardcoded constants.
 
 from ui_tileset import TILE_W, TILE_H
 
-MAP_COLS = 80
-MAP_ROWS = 21
-MENU_H   = 24
-STATUS_H = 38
-MSG_H    = 160
-CHAR_H   = 260   # height of the bottom char-sheet strip (3 sections side-by-side)
-CHAR_GAP = 8     # gap above the char-sheet strip
+MAP_COLS    = 80
+MAP_ROWS    = 21
+MENU_H      = 24
+STATUS_H    = 38
+MSG_H       = 160
+CHAR_H      = 260   # height of the bottom char-sheet strip (3 sections side-by-side)
+CHAR_GAP    = 8     # gap above the char-sheet strip
 PANEL_W_DEFAULT = 280    # right-panel width when active
 
 
@@ -52,7 +52,7 @@ class Layout:
         self.win_w = win_w
         self.win_h = MENU_H + self.map_h + STATUS_H + MSG_H + _gap + self.char_h
 
-        # Right panel — full height, beside map+status+msg+char stack.
+        # Right panel — full height below the menu bar.
         self.panel_y = MENU_H
         self.panel_h = self.win_h - MENU_H
 

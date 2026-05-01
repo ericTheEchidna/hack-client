@@ -9,8 +9,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-: "${HACK2_ENGINE:=$SCRIPT_DIR/../Hack2-1/nethack/src/nethack}"
-: "${HACK2_TILESET:=$SCRIPT_DIR/../Hack2-1/images/tilesets/duskhack16x-1.bmp}"
+: "${HACK2_ENGINE:=$SCRIPT_DIR/../../Hack2-1/nethack/src/nethack}"
+: "${HACK2_TILESET:=$SCRIPT_DIR/../../Hack2-1/images/tilesets/duskhack16x-1.bmp}"
 export HACK2_ENGINE HACK2_TILESET
 
 if [ ! -x "$HACK2_ENGINE" ]; then

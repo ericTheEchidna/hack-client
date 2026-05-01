@@ -8,13 +8,14 @@ window events and drawing.
 import collections
 import os
 import queue
+import re
 
 import pygame
 
 from ui_death_screen import DeathScreen, _DEATH_IMAGE_PATH
 from ui_menu_dialog import MenuDialog
 from ui_msg_log import MsgLog
-from bridge_ui.protocol import (
+from protocol import (
     EngineHello,
     MapCell, MapClear, MapEnd, GameTurn, GameEnd,
     MsgLine, MsgYn, MsgGetlin, MsgExtcmd, MsgPrev,
@@ -22,8 +23,10 @@ from bridge_ui.protocol import (
     TextStart, TextLine, TextShow, TextEnd,
     StatusUpdate, InvBegin, InvItemEvent, InvEnd,
     MenuItem, InvItem, Inventory, PlayerStats,
-    fmt_menu_cancel, fmt_menu_done, fmt_text_dismiss,
+    SoundPlay, AnimFrame,
+    fmt_menu_cancel, fmt_menu_done, fmt_text_dismiss, fmt_anim_ack,
 )
+from ui_sound import sound_manager
 from ui_text_popup import TextPopup
 
 class ProtocolRuntimeState:
@@ -36,6 +39,8 @@ class ProtocolRuntimeState:
         self.msg_log = MsgLog()
         self.current_turn = 0
         self.debug_log = collections.deque(maxlen=debug_max)
+        self.debug_log_count = 0  # monotonic counter — len() stalls at maxlen
+        self.debug_enabled = False
         self.pending = None
         self.line_buf = ""
         self.yn_keys = ""
@@ -48,6 +53,8 @@ class ProtocolRuntimeState:
         self.inv_pending = None
         self.handshake = None
         self._death_bg = self._load_death_bg()
+        self._prev_xp = 0  # for level-up detection
+        self.game_ended = False  # True after GameEnd received; cleared on reset
 
     def has_cap(self, cap):
         """Return True if the connected bridge announced the given capability."""
@@ -84,15 +91,24 @@ class ProtocolRuntimeState:
         self.stats = PlayerStats()
         self.inventory = Inventory()
         self.inv_pending = None
+        self._prev_xp = 0
+        self.game_ended = False
         char_panel.reset_stat_highlights()
 
-    def drain_engine_queue(self, engine_queue, screen, font, engine, char_panel):
+    # Message patterns that trigger immediate Sméagol comments
+    _AMULET_RE  = re.compile(r'\bamulet\b', re.IGNORECASE)
+    _ITEM_RE2   = re.compile(r'\b(you pick up|you grab|you identify|you find)\b', re.IGNORECASE)
+    _COMBAT_RE2 = re.compile(r'\b(you die|killed|defeated)\b', re.IGNORECASE)
+
+    def drain_engine_queue(self, engine_queue, screen, font, engine, char_panel, anim_flush=None):
         """Apply all pending engine events.
 
-        Returns (processed_any, clear_repeat_state).
+        Returns (processed_any, clear_repeat_state, notable_events).
+        notable_events is a list of event name strings for the commentator.
         """
         processed_any = False
         clear_repeat_state = False
+        notable_events = []
 
         while True:
             try:
@@ -101,7 +117,9 @@ class ProtocolRuntimeState:
                 break
 
             processed_any = True
-            self.debug_log.append(raw_line)
+            if self.debug_enabled:
+                self.debug_log.append(raw_line)
+                self.debug_log_count += 1
             if ev is None:
                 continue
 
@@ -124,10 +142,16 @@ class ProtocolRuntimeState:
                 self.current_turn = ev.n
 
             elif isinstance(ev, GameEnd):
+                self.game_ended = True
+                notable_events.append("death")
                 DeathScreen(screen, ev, bg_image=self._death_bg).run()
 
             elif isinstance(ev, MsgLine):
                 self.msg_log.append(ev.text, self.current_turn)
+                if self._AMULET_RE.search(ev.text):
+                    notable_events.append("amulet")
+                elif self._ITEM_RE2.search(ev.text):
+                    notable_events.append("item")
 
             elif isinstance(ev, MsgYn):
                 self.msg_log.append(ev.text, self.current_turn)
@@ -144,7 +168,7 @@ class ProtocolRuntimeState:
                 self.line_buf = ""
 
             elif isinstance(ev, MsgPrev):
-                pass  # UITextBox scroll is user-driven
+                self.msg_log.scroll_by(1)
 
             elif isinstance(ev, MenuStart):
                 self.menu_id = ev.id
@@ -201,8 +225,14 @@ class ProtocolRuntimeState:
                 self.text_pending.pop(ev.id, None)
 
             elif isinstance(ev, StatusUpdate):
+                prev_xp = self._prev_xp
                 self.stats = ev.stats
                 char_panel.update_status(self.stats, self.current_turn)
+                if self.stats.xp > prev_xp and prev_xp > 0:
+                    notable_events.append("level_up")
+                if self.stats.hpmax > 0 and self.stats.hp / self.stats.hpmax < 0.25:
+                    notable_events.append("near_death")
+                self._prev_xp = self.stats.xp
 
             elif isinstance(ev, InvBegin):
                 self.inv_pending = []
@@ -222,4 +252,15 @@ class ProtocolRuntimeState:
                     self.inv_pending = None
                     char_panel.update_inventory(self.inventory)
 
-        return processed_any, clear_repeat_state
+            elif isinstance(ev, SoundPlay):
+                sound_manager.play_file(ev.file, ev.vol)
+
+            elif isinstance(ev, AnimFrame):
+                if anim_flush is not None:
+                    anim_flush(ev.delay_ms)
+                engine.send(fmt_anim_ack())
+                # Pull the next frame into the queue immediately so the whole
+                # animation sequence drains in one pass rather than one pygame frame.
+                engine.pump_output()
+
+        return processed_any, clear_repeat_state, notable_events

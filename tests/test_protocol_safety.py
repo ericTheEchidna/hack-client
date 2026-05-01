@@ -3,7 +3,7 @@
 import logging
 import re
 
-from bridge_ui.protocol import parse_engine_line, fmt_menu_done, MsgLine, _safe_int
+from protocol import parse_engine_line, fmt_menu_done, MsgLine, _safe_int
 
 
 # ── Quote / backslash escaping roundtrips ──────────────────────────────────
