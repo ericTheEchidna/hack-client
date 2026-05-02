@@ -13,7 +13,8 @@ import re
 import pygame
 
 from ui_death_screen import DeathScreen, _DEATH_IMAGE_PATH
-from ui_menu_dialog import MenuDialog
+from ui_char_panel import _item_display_name, _WORN_LOCATION_SHORT_LABELS
+from ui_menu_dialog import MenuDialog, PICK_ONE
 from ui_msg_log import MsgLog
 from bridge_ui.protocol import (
     EngineHello,
@@ -24,7 +25,7 @@ from bridge_ui.protocol import (
     StatusUpdate, InvBegin, InvItemEvent, InvEnd,
     MenuItem, InvItem, Inventory, PlayerStats,
     SoundPlay, AnimFrame,
-    fmt_menu_cancel, fmt_menu_done, fmt_text_dismiss, fmt_anim_ack,
+    fmt_key, fmt_menu_cancel, fmt_menu_done, fmt_text_dismiss, fmt_anim_ack,
 )
 from ui_sound import sound_manager
 from ui_text_popup import TextPopup
@@ -95,6 +96,21 @@ class ProtocolRuntimeState:
         self.game_ended = False
         char_panel.reset_stat_highlights()
 
+    # Prompts that expect an inventory-letter reply — show a chooser instead.
+    _ITEM_PROMPT_RE = re.compile(
+        r'\bwhat\b|\bwhich item\b|'
+        r'\b(put on|wield|wear|quaff|read|apply|invoke|throw|eat|dip|rub|'
+        r'write|engrave|name|call|take off|remove)\b',
+        re.IGNORECASE,
+    )
+
+    def _is_item_select_yn(self, text, keys):
+        """True when a yn prompt is really 'pick an inventory item'."""
+        if not self._ITEM_PROMPT_RE.search(text):
+            return False
+        inv_slots = {item.slot for item in self.inventory.items}
+        return any(c in inv_slots for c in keys if c.isalpha())
+
     # Message patterns that trigger immediate Sméagol comments
     _AMULET_RE  = re.compile(r'\bamulet\b', re.IGNORECASE)
     _ITEM_RE2   = re.compile(r'\b(you pick up|you grab|you identify|you find)\b', re.IGNORECASE)
@@ -155,8 +171,32 @@ class ProtocolRuntimeState:
 
             elif isinstance(ev, MsgYn):
                 self.msg_log.append(ev.text, self.current_turn)
-                self.yn_keys = ev.keys
-                self.pending = "yn"
+                if self._is_item_select_yn(ev.text, ev.keys):
+                    valid = set(ev.keys)
+                    menu_items = [
+                        MenuItem(
+                            acc=item.slot,
+                            tile=item.tile,
+                            text=_item_display_name(item)
+                                 + (_WORN_LOCATION_SHORT_LABELS.get(item.worn, "")
+                                    and f" {_WORN_LOCATION_SHORT_LABELS[item.worn]}"),
+                            sel=False,
+                        )
+                        for item in self.inventory.items
+                        if item.slot in valid
+                    ]
+                    tileset = getattr(char_panel, "_tiles", None)
+                    dialog = MenuDialog(screen, None, ev.text, menu_items,
+                                        PICK_ONE, font, tileset=tileset)
+                    accs, cancelled = dialog.run()
+                    if cancelled or not accs:
+                        engine.send(fmt_key("\033"))
+                    else:
+                        engine.send(fmt_key(accs[0]))
+                    clear_repeat_state = True
+                else:
+                    self.yn_keys = ev.keys
+                    self.pending = "yn"
 
             elif isinstance(ev, MsgGetlin):
                 self.msg_log.append(ev.text, self.current_turn)

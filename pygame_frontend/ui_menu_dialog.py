@@ -32,18 +32,20 @@ _HINT_FG   = C_LABEL
 
 
 class MenuDialog:
-    def __init__(self, screen, win_id, prompt, items, how, font):
+    def __init__(self, screen, win_id, prompt, items, how, font, tileset=None):
         """Construct but don't run the dialog.
 
         items is a list of MenuItem dataclasses.  Items with empty/dash
-        acc are treated as headers.
+        acc are treated as headers.  If tileset is provided, items whose
+        tile >= 0 render a small tile icon to the left of the text.
         """
-        self._screen = screen
-        self._win_id = win_id
-        self._prompt = prompt or ""
-        self._how    = how
-        self._font   = font
-        self._items  = items
+        self._screen  = screen
+        self._win_id  = win_id
+        self._prompt  = prompt or ""
+        self._how     = how
+        self._font    = font
+        self._items   = items
+        self._tileset = tileset
         # Track selection state by list index (header rows stay False).
         self._sel = [it.sel for it in items]
         self._scroll  = 0
@@ -170,31 +172,50 @@ class MenuDialog:
         title_surf = self._font.render(title, True, _TITLE_FG)
         self._screen.blit(title_surf, (dlg_x + pad, dlg_y + pad))
 
-        # Items.
+        # Items — row height expands to fit a tile icon when the tileset is present.
+        tile_size   = 16
+        row_h       = max(line_h, tile_size + 2) if self._tileset else line_h
+        max_rows    = max(1, list_h // row_h)
         visible_items = self._items[self._scroll : self._scroll + max_rows]
         row_y = list_y
         for offset, item in enumerate(visible_items):
             idx = self._scroll + offset
-            row_rect = pygame.Rect(dlg_x + pad, row_y, dlg_w - pad * 2, line_h)
+            row_rect = pygame.Rect(dlg_x + pad, row_y, dlg_w - pad * 2, row_h)
             if self._sel[idx]:
                 pygame.draw.rect(self._screen, _SEL_BG, row_rect)
 
             if self._selectable(item):
                 acc_surf = self._font.render(item.acc, True, _ACCEL_FG)
-                self._screen.blit(acc_surf, (row_rect.x, row_y))
+                self._screen.blit(acc_surf,
+                                  (row_rect.x,
+                                   row_y + (row_h - acc_surf.get_height()) // 2))
                 text_x = row_rect.x + 20
+
+                # Tile icon (16×16) if the tileset is loaded and item has a tile.
+                if self._tileset is not None and item.tile >= 0:
+                    tile_surf = self._tileset.get_tile(item.tile)
+                    tile_y    = row_y + (row_h - tile_size) // 2
+                    self._screen.blit(tile_surf, (text_x, tile_y))
+                    text_x += tile_size + 4
+
                 check = " [x] " if self._sel[idx] else " [ ] "
                 if self._how == PICK_ANY:
                     chk_surf = self._font.render(check, True, _CHECK_FG)
-                    self._screen.blit(chk_surf, (text_x, row_y))
+                    self._screen.blit(chk_surf,
+                                      (text_x,
+                                       row_y + (row_h - chk_surf.get_height()) // 2))
                     text_x += chk_surf.get_width()
                 txt_surf = self._font.render(item.text, True, _ITEM_FG)
-                self._screen.blit(txt_surf, (text_x, row_y))
+                self._screen.blit(txt_surf,
+                                  (text_x,
+                                   row_y + (row_h - txt_surf.get_height()) // 2))
             else:
                 # Header row — plain text, no accelerator, no checkbox.
                 hdr_surf = self._font.render(item.text, True, _HEADER_FG)
-                self._screen.blit(hdr_surf, (row_rect.x, row_y))
-            row_y += line_h
+                self._screen.blit(hdr_surf,
+                                  (row_rect.x,
+                                   row_y + (row_h - hdr_surf.get_height()) // 2))
+            row_y += row_h
 
         # Footer: key hints.
         hint = {

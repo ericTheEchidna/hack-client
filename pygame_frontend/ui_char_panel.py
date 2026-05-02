@@ -99,19 +99,18 @@ CLS_BOOK   = 10   # spell book
 CLS_WAND   = 11
 
 # (label, cls, tile_index)  — tile_index None = render label text instead
-# Tile indices from glyph2tile[]: dagger=794, leather armor=890,
-# food ration=934, scroll=929, potion=932, ring=927, wand=930,
-# pick-axe=1011, gold piece=933.  "All" has no representative tile.
+# Tile indices: 789 + objects.txt tile serial number for a real (identified) item.
+# Generics (791-800) look like ASCII chars; these use actual graphical tiles.
 CATEGORY_TABS = [
     ("All",  None,       None),
-    ("Wpn",  CLS_WEAPON, 423),    # weapon
-    ("Arm",  CLS_ARMOR,  526),    # armor
-    ("Food", CLS_FOOD,   653),    # food
-    ("Scrl", (CLS_SCROLL, CLS_BOOK), 701),    # scroll / spell book
-    ("Pot",  CLS_POTION, 672),    # potion
-    ("Ring", CLS_RING,   572),    # ring
-    ("Wand", CLS_WAND,   780),    # wand
-    ("Tool", CLS_TOOL,   630),    # tool
+    ("Wpn",  CLS_WEAPON, 823),   # dagger (serial 34)
+    ("Arm",  CLS_ARMOR,  925),   # leather armor (serial 136)
+    ("Food", CLS_FOOD,   1084),  # food ration (serial 295)
+    ("Scrl", (CLS_SCROLL, CLS_BOOK), 1114),  # scroll ZELGO MER (serial 325)
+    ("Pot",  CLS_POTION, 1089),  # pink potion (serial 300)
+    ("Ring", CLS_RING,   977),   # ruby ring (serial 188)
+    ("Wand", CLS_WAND,   1201),  # glass wand (serial 412)
+    ("Tool", CLS_TOOL,   1012),  # skeleton key (serial 223)
 ]
 
 # ---------------------------------------------------------------------------
